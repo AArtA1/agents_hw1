@@ -144,6 +144,7 @@ class RepoAgent:
     def reset(self) -> None:
         self.history = []
         self.turns = []
+        self.tools._fault_used = False  # demo: the simulated failure fires again in the new conversation
         for a in self.pending:  # a new conversation must not keep old actions approvable
             if a.status == "pending":
                 a.status, a.result = "rejected", "Отменено: начат новый диалог."

@@ -347,3 +347,12 @@ def test_reviewer_accepts_array_without_path_for_single_file(demo_index):
     client, _ = fake_client([text_resp("```json\n" + _json.dumps([{"line": 7, "title": "bound"}]) + "\n```")])
     out = LLMReviewer(LLM(client=client)).review_items([{"path": "demo/util.py", "kind": "file", "view": "    7 | x"}])
     assert [(f.path, f.line, f.severity, f.category) for f in out] == [("demo/util.py", 7, "medium", "bug")]
+
+
+def test_new_conversation_rearms_demo_fault(demo_index):
+    client, _ = fake_client([tool_resp(("read_file", {"path": "demo/util.py"})), text_resp("a"),
+                             tool_resp(("read_file", {"path": "demo/util.py"})), text_resp("b")])
+    agent = RepoAgent(demo_index, LLM(client=client), fault="read_file:timeout")
+    assert [s.status for s in agent.ask("q1").steps] == ["timeout"]
+    agent.reset()
+    assert [s.status for s in agent.ask("q2").steps] == ["timeout"]
