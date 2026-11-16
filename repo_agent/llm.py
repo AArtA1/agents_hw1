@@ -35,20 +35,27 @@ def has_credentials() -> bool:
 
 
 class LLM:
-    def __init__(self, model: str | None = None, client: Any = None):
+    def __init__(self, model: str | None = None, client: Any = None, provider: str | None = None,
+                 base_url: str | None = None, api_key: str | None = None):
+        """provider/base_url/api_key override repo_agent.toml (e.g. chosen in the web UI for this session)."""
         self.model = model or config.MODEL
-        self.provider = config.PROVIDER if client is None else getattr(client, "provider", "anthropic")
-        if client is None and config.PROVIDER == "openai_compatible":
+        self.provider = provider or (config.PROVIDER if client is None else getattr(client, "provider", "anthropic"))
+        if self.provider not in config.SUPPORTED_PROVIDERS:
+            raise LLMError(f"Провайдер {self.provider!r} не поддерживается: {sorted(config.SUPPORTED_PROVIDERS)}")
+        if client is None and self.provider == "openai_compatible":
             from .openai_compat import OpenAICompatClient
-            key = os.environ.get(config.API_KEY_ENV, "")
+            key = api_key or os.environ.get(config.API_KEY_ENV or "", "")
+            base = base_url or config.BASE_URL
+            if not base:
+                raise LLMError("Для openai_compatible нужен адрес API (base_url).")
             if not key:
-                raise LLMError(f"Не задан ключ провайдера: переменная окружения {config.API_KEY_ENV}.")
-            client = OpenAICompatClient(config.BASE_URL, key, timeout=config.LLM_TIMEOUT,
-                                        max_retries=config.LLM_MAX_RETRIES)
+                raise LLMError(f"Не задан ключ провайдера ({config.API_KEY_ENV or 'api key'}).")
+            client = OpenAICompatClient(base, key, timeout=config.LLM_TIMEOUT, max_retries=config.LLM_MAX_RETRIES)
         elif client is None:
             import anthropic
 
-            client = anthropic.Anthropic(timeout=config.LLM_TIMEOUT, max_retries=config.LLM_MAX_RETRIES)
+            client = anthropic.Anthropic(api_key=api_key or None, timeout=config.LLM_TIMEOUT,
+                                         max_retries=config.LLM_MAX_RETRIES)
         self.client = client
         self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "calls": 0}
 
@@ -70,7 +77,7 @@ class LLM:
             kwargs["tool_choice"] = tool_choice
         if output_format:
             kwargs["output_config"]["format"] = output_format
-        if config.USE_FALLBACKS:
+        if config.FALLBACKS_SETTING and self.provider == "anthropic":
             kwargs["betas"] = [FALLBACK_BETA]
             kwargs["fallbacks"] = "default"
         resp = self._call(kwargs)

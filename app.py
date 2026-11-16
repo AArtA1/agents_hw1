@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 
 import streamlit as st
 
@@ -113,14 +114,34 @@ with st.sidebar:
     st.session_state["slug"] = slug
 
     st.divider()
-    creds = has_credentials()
-    model = st.text_input(f"Модель ({config.PROVIDER})", value=config.MODEL)
+    env_creds = has_credentials()
+    with st.expander("Провайдер LLM", expanded=not env_creds):
+        providers = ["openai_compatible", "anthropic"]
+        provider = st.selectbox("Провайдер", providers, index=providers.index(config.PROVIDER),
+                                format_func=lambda p: {"openai_compatible": "OpenAI-совместимый API (Silk, OpenRouter…)",
+                                                       "anthropic": "Anthropic (Claude)"}[p])
+        same = provider == config.PROVIDER
+        base_url = ""
+        if provider == "openai_compatible":
+            base_url = st.text_input("Адрес API (base_url)",
+                                     value=(config.BASE_URL if same else "") or "https://api.silkcompute.com/v1")
+        model = st.text_input("Модель", value=config.MODEL if same else
+                              ("claude-opus-5-5" if provider == "anthropic" else "kimi-k3.1-pro"))
+        env_name = config.API_KEY_ENV if same else ("ANTHROPIC_API_KEY" if provider == "anthropic" else "")
+        has_env_key = bool(env_name and os.environ.get(env_name))
+        api_key = st.text_input("Ключ API", type="password",
+                                placeholder=f"берётся из {env_name}" if has_env_key else "вставьте ключ",
+                                help="Ключ хранится только в этой сессии браузера и никуда не записывается. "
+                                     "Пусто — взять из переменной окружения / .env.")
+        st.caption("По умолчанию значения из repo_agent.toml; изменения действуют только в этой сессии.")
+    creds = bool(api_key) or (has_env_key if provider == config.PROVIDER else
+                              bool(os.environ.get("ANTHROPIC_API_KEY")) if provider == "anthropic" else False)
     use_llm = st.toggle("Использовать LLM", value=creds, disabled=not creds,
-                        help=None if creds else f"Задайте {config.API_KEY_ENV}, чтобы включить LLM")
+                        help=None if creds else "Укажите ключ в блоке «Провайдер LLM»")
     if not creds:
-        st.caption(f"⚠ {config.API_KEY_ENV} не найден: чат работает в режиме поиска, ревью — только статический анализ.")
-    st.caption(f"Провайдер: {config.PROVIDER} · лимит шагов: {config.MAX_STEPS} · "
-               f"таймаут инструментов: {config.TOOL_TIMEOUT:.0f} с (repo_agent.toml)")
+        st.caption("⚠ Ключ не задан: чат работает в режиме поиска, ревью — только статический анализ.")
+    st.caption(f"Провайдер: {provider} · модель: {model} · лимит шагов: {config.MAX_STEPS} · "
+               f"таймаут инструментов: {config.TOOL_TIMEOUT:.0f} с")
     fault = st.selectbox("Демо: симулировать сбой инструмента", ["нет", "read_file:timeout", "search_code:timeout",
                                                                  "get_issue:timeout", "read_file:error"],
                          help="Первый вызов выбранного инструмента вернёт ошибку — агент должен с ней справиться")
@@ -128,7 +149,18 @@ with st.sidebar:
 
 idx = get_index(slug)
 head = idx.meta.get("head", "")
-llm = LLM(model=model) if use_llm else None
+llm = None
+if use_llm:
+    try:
+        llm = LLM(model=model, provider=provider, base_url=base_url or None, api_key=api_key or None)
+    except LLMError as e:
+        st.sidebar.error(f"LLM недоступен: {e}")
+    if llm is not None and st.sidebar.button("Проверить подключение"):
+        try:
+            llm.complete("Ответь одним словом: ok", effort="low", max_tokens=200)
+            st.sidebar.success(f"Подключение работает: {provider} / {model}")
+        except LLMError as e:
+            st.sidebar.error(f"Ошибка подключения: {e}")
 
 st.title(slug.replace("__", "/"))
 m = idx.meta
@@ -141,7 +173,9 @@ tab_chat, tab_sum, tab_map, tab_rev, tab_eval = st.tabs(["💬 Чат", "📋 С
 with tab_chat:
     agents = st.session_state.setdefault("agents", {})
     chats = st.session_state.setdefault("chats", {})
-    key = (slug, bool(llm), model, fault)
+    import hashlib
+    key = (slug, bool(llm), provider, base_url, model, fault,
+           hashlib.sha256((api_key or "").encode()).hexdigest()[:8])  # new key -> new agent (key itself not stored)
     if key not in agents:
         agents[key] = RepoAgent(idx, llm, summary_md=summary_markdown(get_summary(slug, head)), fault=fault)
     agent = agents[key]

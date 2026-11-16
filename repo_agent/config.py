@@ -127,7 +127,8 @@ CHAT_EFFORT = SETTINGS["llm"]["chat_effort"]
 REVIEW_EFFORT = SETTINGS["llm"]["review_effort"]
 LLM_TIMEOUT = float(SETTINGS["llm"]["timeout_seconds"])
 LLM_MAX_RETRIES = int(SETTINGS["llm"]["max_retries"])
-USE_FALLBACKS = bool(SETTINGS["llm"]["fallbacks"]) and PROVIDER == "anthropic"
+FALLBACKS_SETTING = bool(SETTINGS["llm"]["fallbacks"])
+USE_FALLBACKS = FALLBACKS_SETTING and PROVIDER == "anthropic"
 BASE_URL = SETTINGS["llm"]["base_url"]
 API_KEY_ENV = SETTINGS["llm"]["api_key_env"] or ("ANTHROPIC_API_KEY" if PROVIDER == "anthropic" else "")
 
