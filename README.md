@@ -131,6 +131,23 @@ cp .env.example .env                     # вписать SILK_API_KEY=... (пр
 # необязательно: GITHUB_TOKEN=... в .env — повышает лимит GitHub API для issues
 ```
 
+## Команды make
+
+```bash
+make help            # список всех команд и параметров
+make prepare-demo    # зависимости, тесты, индекс psf/requests, офлайн-демо
+make check           # проверить подключение к модели
+make demo            # демо: обычный сценарий + ошибка инструмента
+make demo-offline    # демо без сети/ключа
+make ask Q="Как Session объединяет настройки?"   # вопрос агенту
+make ask-fault FAULT=search_code:timeout          # вопрос со сбоем инструмента
+make ui              # веб-интерфейс
+make review / review-pr PR=7086 / fix FINDING=0   # ревью, PR, автоисправление
+make eval-qa / eval-qa-agent LIMIT=10 / eval-bugs / eval-bugs-llm N=10   # метрики
+```
+
+Репозиторий по умолчанию — `psf/requests`, другой: `make index REPO=pallets/flask`.
+
 ## Быстрый старт
 
 ```bash
