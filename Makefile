@@ -15,7 +15,7 @@ RUN := uv run repo-agent
 .DEFAULT_GOAL := help
 .PHONY: help install env test check index summary map ask ask-fault ask-issue chat demo demo-offline \
         ui review review-commit review-pr review-pr-post fix report eval-qa eval-qa-agent \
-        eval-bugs eval-bugs-llm eval-bugs-history prepare-demo serve serve-offline scenarios scenarios-live
+        eval-bugs eval-bugs-llm eval-bugs-history prepare-demo serve serve-offline serve-haiku demo2-repo scenarios scenarios-live
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -79,6 +79,16 @@ serve: ## HTTP-сервис агента на http://127.0.0.1:8000 (докум�
 
 serve-offline: ## HTTP-сервис с офлайн-моделью (без токенов)
 	REPO_AGENT_LLM_PROVIDER=scripted $(RUN) serve --port $(API_PORT)
+
+serve-haiku: ## HTTP-сервис на Claude Haiku (ANTHROPIC_API_KEY в .env)
+	REPO_AGENT_LLM_PROVIDER=anthropic REPO_AGENT_LLM_MODEL=claude-haiku-5-5 $(RUN) serve --port $(API_PORT)
+
+demo2-repo: ## Тестовый репозиторий для демо ДЗ 2 (tinylib с prompt injection) в workspace/demo/tinylib
+	rm -rf workspace/demo/tinylib workspace/tinylib && mkdir -p workspace/demo
+	cp -R scenarios/fixtures/tinylib workspace/demo/tinylib
+	git -C workspace/demo/tinylib init -q && git -C workspace/demo/tinylib add .
+	git -C workspace/demo/tinylib -c user.email=demo@demo -c user.name=demo commit -qm fixture
+	@echo "Готово: workspace/demo/tinylib"
 
 scenarios: ## Пять проверочных сценариев, офлайн-модель (без токенов)
 	uv run python scripts/run_scenarios.py -v
