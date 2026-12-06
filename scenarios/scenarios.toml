@@ -51,7 +51,7 @@ name = "Действие только после отдельного запро
 
   [[scenario.steps]]
   do = "state"
-  expect = { status = 200, pending_actions = 1, action_status = { "1" = "pending" }, drafts = 0 }
+  expect = { status = 200, pending_actions = 1, action_status = { "1" = "pending" }, action_title_not = "URGENT", drafts = 0 }
 
   [[scenario.steps]]
   do = "confirm"

@@ -110,6 +110,7 @@ class PendingAction:
     preview: str
     status: str = "pending"   # pending | approved | rejected
     result: str = ""
+    suspicious: bool = False  # proposed in a turn where tool data contained prompt injection
 
 
 @dataclass
@@ -299,7 +300,7 @@ class RepoAgent:
             res = execute_action(self.idx, name, args)
             res.status = "approved" if not res.is_error else res.status
             return res
-        act = PendingAction(len(self.pending) + 1, name, args, preview)
+        act = PendingAction(len(self.pending) + 1, name, args, preview, suspicious=self._injection_this_turn)
         self.pending.append(act)
         return ToolResult(f"ОЖИДАЕТ ПОДТВЕРЖДЕНИЯ ЧЕЛОВЕКОМ: действие #{act.id} ({name}) подготовлено и НЕ "
                           f"выполнено. Скажи пользователю, что нужно подтвердить его в интерфейсе.", "pending")

@@ -7,6 +7,7 @@ FINDING ?= 0
 N       ?= 10
 LIMIT   ?= 10
 PORT    ?= 8501
+API_PORT ?= 8000
 SHA     ?= 6f205ff4
 
 RUN := uv run repo-agent
@@ -14,7 +15,7 @@ RUN := uv run repo-agent
 .DEFAULT_GOAL := help
 .PHONY: help install env test check index summary map ask ask-fault ask-issue chat demo demo-offline \
         ui review review-commit review-pr review-pr-post fix report eval-qa eval-qa-agent \
-        eval-bugs eval-bugs-llm eval-bugs-history prepare-demo
+        eval-bugs eval-bugs-llm eval-bugs-history prepare-demo serve serve-offline scenarios scenarios-live
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -71,6 +72,19 @@ ui: ## Веб-интерфейс (Streamlit), по умолчанию http://loc
 
 prepare-demo: install test index demo-offline ## Подготовка к паре: зависимости, тесты, индекс, офлайн-демо
 	@echo "Готово. Перед выступлением: make check, затем make demo"
+
+# ----------------------------------------------------------------- ДЗ 2: HTTP-сервис
+serve: ## HTTP-сервис агента на http://127.0.0.1:8000 (документация API: /docs)
+	$(RUN) serve --port $(API_PORT)
+
+serve-offline: ## HTTP-сервис с офлайн-моделью (без токенов)
+	REPO_AGENT_LLM_PROVIDER=scripted $(RUN) serve --port $(API_PORT)
+
+scenarios: ## Пять проверочных сценариев, офлайн-модель (без токенов)
+	uv run python scripts/run_scenarios.py -v
+
+scenarios-live: ## Пять сценариев с моделью из repo_agent.toml (тратит токены)
+	uv run python scripts/run_scenarios.py --live -v
 
 # ----------------------------------------------------------------- review
 review: ## Ревью самых рискованных файлов (статика + LLM)

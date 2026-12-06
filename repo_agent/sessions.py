@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (session_id, n));
 CREATE TABLE IF NOT EXISTS actions (
     session_id TEXT NOT NULL, id INTEGER NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, preview TEXT,
-    status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created TEXT, decided TEXT,
+    status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created TEXT, decided TEXT, suspicious INTEGER DEFAULT 0,
     PRIMARY KEY (session_id, id));
 CREATE TABLE IF NOT EXISTS security_events (
     session_id TEXT NOT NULL, n INTEGER NOT NULL, time TEXT, kind TEXT, tool TEXT, detail TEXT, excerpt TEXT,
@@ -115,9 +115,10 @@ class SessionStore:
                             (sid, n + 2, "assistant", answer_text, json.dumps(steps, ensure_ascii=False),
                              json.dumps(citations, ensure_ascii=False), _now()))
                 for a in new_actions:
-                    cur.execute("INSERT OR IGNORE INTO actions (session_id, id, tool, args, preview, status, created) "
-                                "VALUES (?,?,?,?,?,?,?)", (sid, a.id, a.tool, json.dumps(a.args, ensure_ascii=False),
-                                                           a.preview, "pending", _now()))
+                    cur.execute("INSERT OR IGNORE INTO actions (session_id, id, tool, args, preview, status, created, "
+                                "suspicious) VALUES (?,?,?,?,?,?,?,?)",
+                                (sid, a.id, a.tool, json.dumps(a.args, ensure_ascii=False), a.preview, "pending", _now(),
+                                 int(getattr(a, "suspicious", False))))
                 k = cur.execute("SELECT COALESCE(MAX(n), 0) FROM security_events WHERE session_id=?", (sid,)).fetchone()[0]
                 for i, e in enumerate(new_events, 1):
                     cur.execute("INSERT INTO security_events VALUES (?,?,?,?,?,?,?)",
@@ -157,7 +158,8 @@ class SessionStore:
     @staticmethod
     def _action(r) -> dict:
         return {"id": r["id"], "tool": r["tool"], "args": json.loads(r["args"]), "preview": r["preview"],
-                "status": r["status"], "result": r["result"], "created": r["created"], "decided": r["decided"]}
+                "status": r["status"], "result": r["result"], "created": r["created"], "decided": r["decided"],
+                "suspicious": bool(r["suspicious"])}
 
     def events(self, sid: str) -> list[dict]:
         rows = self._db.execute("SELECT * FROM security_events WHERE session_id=? ORDER BY n", (sid,)).fetchall()

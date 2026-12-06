@@ -73,6 +73,10 @@ def _llm() -> LLM | None:
         return None
 
 
+def _model_name() -> str:
+    return "scripted" if config.PROVIDER == "scripted" else config.MODEL
+
+
 def _session_or_404(sid: str) -> dict:
     row = store().get(sid)
     if row is None:
@@ -93,8 +97,8 @@ def _agent(sid: str) -> RepoAgent:
     agent = RepoAgent(idx, _llm(), fault=row["fault"] or "")
     agent.history = row["history"]
     agent.turns = [tuple(t) for t in row["turns"]]
-    agent.pending = [PendingAction(a["id"], a["tool"], a["args"], a["preview"] or "", a["status"], a["result"])
-                     for a in store().actions(sid)]
+    agent.pending = [PendingAction(a["id"], a["tool"], a["args"], a["preview"] or "", a["status"], a["result"],
+                                   a.get("suspicious", False)) for a in store().actions(sid)]
     with _global:
         _agents.setdefault(sid, agent)
         return _agents[sid]
@@ -117,7 +121,7 @@ def _state(sid: str) -> dict:
 # ---------------------------------------------------------------------------------------------- routes
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "provider": config.PROVIDER, "model": config.MODEL, "llm_available": has_credentials(),
+    return {"status": "ok", "provider": config.PROVIDER, "model": _model_name(), "llm_available": has_credentials(),
             "sessions": store().count(), "max_steps": config.MAX_STEPS}
 
 
@@ -127,9 +131,9 @@ def create_session(body: CreateSession) -> dict:
         idx = RepoIndex.load_or_build(body.repo)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, f"Не удалось открыть репозиторий: {e}")
-    sid = store().create(body.repo, idx.slug, config.PROVIDER, config.MODEL, body.fault or "")
+    sid = store().create(body.repo, idx.slug, config.PROVIDER, _model_name(), body.fault or "")
     return {"session_id": sid, "repo": body.repo, "slug": idx.slug, "files": idx.meta.get("n_files"),
-            "provider": config.PROVIDER, "model": config.MODEL}
+            "provider": config.PROVIDER, "model": _model_name()}
 
 
 @app.get("/sessions/{sid}", dependencies=[Depends(auth)])

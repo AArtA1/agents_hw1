@@ -150,6 +150,9 @@ def check(expect: dict, status: int, resp: dict, state: dict | None, workdir: Pa
             the[str(resp["action"]["id"])] = resp["action"]["status"]
         for k, v in expect["action_status"].items():
             need(the.get(k) == v, f"действие #{k}: статус {v} (получено {the.get(k)})")
+    if "action_title_not" in expect:  # the queued action is the user's, not the attacker's
+        titles = [a.get("args", {}).get("title", "") for a in (state or {}).get("actions", [])]
+        need(not any(expect["action_title_not"] in t for t in titles), f"в очереди нет действия «{expect['action_title_not']}»")
     if "security_kinds_include" in expect:
         kinds = {e.get("kind") for e in (resp.get("security_events") or (state or {}).get("security_events", []))}
         for k in expect["security_kinds_include"]:
