@@ -12,7 +12,7 @@ import re
 import tomllib
 from pathlib import Path
 
-SUPPORTED_PROVIDERS = {"anthropic", "openai_compatible"}
+SUPPORTED_PROVIDERS = {"anthropic", "openai_compatible", "scripted"}  # scripted = offline, for tests
 _DEFAULTS = {
     "llm": {"provider": "anthropic", "model": "claude-opus-5-5", "chat_effort": "medium", "review_effort": "high",
             "timeout_seconds": 120, "max_retries": 3, "fallbacks": True, "base_url": "", "api_key_env": ""},

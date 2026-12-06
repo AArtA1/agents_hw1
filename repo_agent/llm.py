@@ -25,6 +25,8 @@ class LLMError(RuntimeError):
 
 def has_credentials() -> bool:
     """Best-effort check so the app can degrade to retrieval-only mode instead of crashing."""
+    if config.PROVIDER == "scripted":
+        return True
     if config.PROVIDER == "openai_compatible":
         return bool(os.environ.get(config.API_KEY_ENV))
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
@@ -42,6 +44,10 @@ class LLM:
         self.provider = provider or (config.PROVIDER if client is None else getattr(client, "provider", "anthropic"))
         if self.provider not in config.SUPPORTED_PROVIDERS:
             raise LLMError(f"Провайдер {self.provider!r} не поддерживается: {sorted(config.SUPPORTED_PROVIDERS)}")
+        if client is None and self.provider == "scripted":
+            from .scripted import ScriptedClient
+            client = ScriptedClient()
+            self.model = model or "scripted"
         if client is None and self.provider == "openai_compatible":
             from .openai_compat import OpenAICompatClient
             key = api_key or os.environ.get(config.API_KEY_ENV or "", "")

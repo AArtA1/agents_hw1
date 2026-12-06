@@ -257,7 +257,7 @@ class ToolResult:
 
     @property
     def is_error(self) -> bool:
-        return self.status in ("invalid_args", "error", "timeout", "unknown_tool")
+        return self.status in ("invalid_args", "error", "timeout", "unknown_tool", "blocked")
 
 
 def truncate(text: str, limit: int | None = None) -> tuple[str, bool]:

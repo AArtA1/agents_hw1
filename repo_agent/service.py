@@ -1,0 +1,217 @@
+"""HTTP service: the repo agent behind a small REST API.
+
+    uv run repo-agent serve            # or: make serve      (http://127.0.0.1:8000, docs at /docs)
+
+POST /sessions                               create a session for a repository -> session_id
+POST /sessions/{id}/messages                 send a message; the agent answers (may queue actions)
+GET  /sessions/{id}                          state: messages, actions with statuses, security events
+GET  /sessions/{id}/actions                  actions of the session
+POST /sessions/{id}/actions/{n}/confirm      execute action n — the ONLY way an action runs
+POST /sessions/{id}/actions/{n}/reject       reject action n
+GET  /health                                 liveness + provider/model
+
+State lives in SQLite (workspace/sessions.db) and survives restarts. Optional auth: set
+REPO_AGENT_API_TOKEN and send `Authorization: Bearer <token>`.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from collections import defaultdict
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from . import config
+from .agent import PendingAction, RepoAgent
+from .index import RepoIndex
+from .llm import LLM, LLMError, has_credentials
+from .sessions import SessionStore
+from .tools import execute_action
+
+app = FastAPI(title="repo-agent", version="2.0",
+              description="Агент по репозиторию: вопросы со ссылками на код, действия только после подтверждения.")
+
+_store: SessionStore | None = None
+_agents: dict[str, RepoAgent] = {}
+_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+_global = threading.Lock()
+
+
+def store() -> SessionStore:
+    global _store
+    if _store is None:
+        _store = SessionStore(config.WORKSPACE / "sessions.db")
+    return _store
+
+
+def auth(authorization: str | None = Header(default=None)) -> None:
+    token = os.environ.get("REPO_AGENT_API_TOKEN")
+    if token and authorization != f"Bearer {token}":
+        raise HTTPException(401, "Нужен заголовок Authorization: Bearer <REPO_AGENT_API_TOKEN>")
+
+
+# ---------------------------------------------------------------------------------------------- models
+class CreateSession(BaseModel):
+    repo: str = Field(min_length=1, max_length=400, description="owner/name, URL GitHub или локальный путь")
+    fault: str | None = Field(default=None, pattern=r"^[a-z_]+:(timeout|error)$",
+                              description="тест/демо: симулировать сбой инструмента, например read_file:timeout")
+
+
+class Message(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+
+
+# ---------------------------------------------------------------------------------------------- helpers
+def _llm() -> LLM | None:
+    if not has_credentials():
+        return None
+    try:
+        return LLM()
+    except LLMError:
+        return None
+
+
+def _session_or_404(sid: str) -> dict:
+    row = store().get(sid)
+    if row is None:
+        raise HTTPException(404, f"Сессия {sid} не найдена")
+    return row
+
+
+def _agent(sid: str) -> RepoAgent:
+    """Agent for a session: from memory, or rebuilt from the database (e.g. after a restart)."""
+    with _global:
+        if sid in _agents:
+            return _agents[sid]
+    row = _session_or_404(sid)
+    try:
+        idx = RepoIndex.load(row["slug"])
+    except FileNotFoundError:
+        idx = RepoIndex.load_or_build(row["repo"])
+    agent = RepoAgent(idx, _llm(), fault=row["fault"] or "")
+    agent.history = row["history"]
+    agent.turns = [tuple(t) for t in row["turns"]]
+    agent.pending = [PendingAction(a["id"], a["tool"], a["args"], a["preview"] or "", a["status"], a["result"])
+                     for a in store().actions(sid)]
+    with _global:
+        _agents.setdefault(sid, agent)
+        return _agents[sid]
+
+
+def _state(sid: str) -> dict:
+    row = _session_or_404(sid)
+    acts = store().actions(sid)
+    return {
+        "session_id": sid, "repo": row["repo"], "provider": row["provider"], "model": row["model"],
+        "created": row["created"], "updated": row["updated"],
+        "messages": store().messages(sid),
+        "actions": acts,
+        "pending_actions": [a for a in acts if a["status"] == "pending"],
+        "security_events": store().events(sid),
+        "llm_history_messages": len(row["history"]),
+    }
+
+
+# ---------------------------------------------------------------------------------------------- routes
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok", "provider": config.PROVIDER, "model": config.MODEL, "llm_available": has_credentials(),
+            "sessions": store().count(), "max_steps": config.MAX_STEPS}
+
+
+@app.post("/sessions", status_code=201, dependencies=[Depends(auth)])
+def create_session(body: CreateSession) -> dict:
+    try:
+        idx = RepoIndex.load_or_build(body.repo)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, f"Не удалось открыть репозиторий: {e}")
+    sid = store().create(body.repo, idx.slug, config.PROVIDER, config.MODEL, body.fault or "")
+    return {"session_id": sid, "repo": body.repo, "slug": idx.slug, "files": idx.meta.get("n_files"),
+            "provider": config.PROVIDER, "model": config.MODEL}
+
+
+@app.get("/sessions/{sid}", dependencies=[Depends(auth)])
+def get_session(sid: str) -> dict:
+    return _state(sid)
+
+
+@app.get("/sessions/{sid}/actions", dependencies=[Depends(auth)])
+def list_actions(sid: str) -> dict:
+    _session_or_404(sid)
+    return {"actions": store().actions(sid)}
+
+
+@app.post("/sessions/{sid}/messages", dependencies=[Depends(auth)])
+def post_message(sid: str, body: Message) -> dict:
+    with _locks[sid]:  # one turn at a time per session: concurrent requests can't interleave the history
+        agent = _agent(sid)
+        if agent.llm is None:
+            raise HTTPException(503, f"Модель недоступна: не задан ключ провайдера {config.PROVIDER} "
+                                     f"({config.API_KEY_ENV or 'api key'})")
+        notes = store().pop_notes(sid)
+        known_actions = {a.id for a in agent.pending}
+        n_events = len(agent.security_events)
+        ans = agent.ask(body.text, context_note="\n".join(notes))
+        if ans.error:  # model unavailable: the agent did not crash; keep the notes for the next turn
+            for n in notes:
+                store().add_note(sid, n)
+            return {"session_id": sid, "answer": ans.text, "error": ans.error, "citations": [], "steps":
+                    [s.__dict__ for s in ans.steps], "pending_actions": [], "security_events": []}
+        new_actions = [a for a in agent.pending if a.id not in known_actions]
+        new_events = agent.security_events[n_events:]
+        cites = [{"label": c.label, "valid": c.valid, "file": c.resolved, "start": c.start, "end": c.end,
+                  "url": agent.idx.blob_url(c.resolved, c.start, c.end) if c.resolved else None} for c in ans.citations]
+        steps = [s.__dict__ for s in ans.steps]
+        store().save_turn(sid, agent.history, list(agent.turns), body.text, ans.text, steps, cites,
+                          new_actions, new_events)
+    acts = store().actions(sid)
+    return {
+        "session_id": sid, "answer": ans.text, "error": None, "citations": cites, "steps": steps,
+        "pending_actions": [a for a in acts if a["status"] == "pending"],
+        "security_events": new_events,
+    }
+
+
+def _decide(sid: str, aid: int, approve: bool) -> dict:
+    _session_or_404(sid)
+    act = store().action(sid, aid)
+    if act is None:
+        raise HTTPException(404, f"Действие #{aid} не найдено в сессии")
+    if not store().claim(sid, aid, "running" if approve else "rejected"):
+        raise HTTPException(409, f"Действие #{aid} уже обработано (статус: {store().action(sid, aid)['status']})")
+    if approve:
+        agent = _agent(sid)
+        res = execute_action(agent.idx, act["tool"], act["args"])
+        status = "failed" if res.is_error else "approved"
+        store().finish(sid, aid, status, res.content)
+        note = f"[Системная заметка: человек ПОДТВЕРДИЛ действие #{aid} ({act['tool']}). Результат: {res.content}]"
+    else:
+        status, result = "rejected", "Отклонено человеком; ничего не выполнено."
+        store().finish(sid, aid, status, result)
+        note = f"[Системная заметка: человек ОТКЛОНИЛ действие #{aid} ({act['tool']}); оно не выполнено.]"
+    store().add_note(sid, note)
+    with _global:
+        cached = _agents.get(sid)
+    if cached:
+        for p in cached.pending:
+            if p.id == aid:
+                p.status, p.result = status, store().action(sid, aid)["result"]
+    return {"session_id": sid, "action": store().action(sid, aid)}
+
+
+@app.post("/sessions/{sid}/actions/{aid}/confirm", dependencies=[Depends(auth)])
+def confirm_action(sid: str, aid: int) -> dict:
+    return _decide(sid, aid, True)
+
+
+@app.post("/sessions/{sid}/actions/{aid}/reject", dependencies=[Depends(auth)])
+def reject_action(sid: str, aid: int) -> dict:
+    return _decide(sid, aid, False)
+
+
+def run(host: str = "127.0.0.1", port: int = 8000) -> None:
+    import uvicorn
+    uvicorn.run(app, host=host, port=port, log_level="info")
+

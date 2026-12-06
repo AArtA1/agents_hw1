@@ -237,11 +237,11 @@ def test_grep_catastrophic_regex_is_bounded(demo_index, monkeypatch):
 def test_confirmation_requires_explicit_true_and_runs_once(demo_index):
     import threading
     client, _ = fake_client([tool_resp(("create_issue", ISSUE)), text_resp("ok")])
-    ans = RepoAgent(demo_index, LLM(client=client), confirm=lambda *a: "n").ask("x")
+    ans = RepoAgent(demo_index, LLM(client=client), confirm=lambda *a: "n").ask("оформи issue")
     assert ans.steps[0].status == "rejected"                        # truthy "n" is NOT approval
     client, _ = fake_client([tool_resp(("create_issue", ISSUE)), text_resp("ok")])
     agent = RepoAgent(demo_index, LLM(client=client))
-    agent.ask("x")
+    agent.ask("оформи issue")
     threads = [threading.Thread(target=agent.resolve_pending, args=(1, True)) for _ in range(5)]
     [t.start() for t in threads]
     [t.join() for t in threads]

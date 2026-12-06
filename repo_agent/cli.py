@@ -129,6 +129,13 @@ def cmd_chat(args):
         _print_answer(agent.ask(q, on_step=_on_step), idx)
 
 
+def cmd_serve(args):
+    """HTTP service (ДЗ 2): sessions, messages, action confirmation, durable state."""
+    from .service import run
+    print(f"repo-agent API: http://{args.host}:{args.port}  (документация: /docs)", file=sys.stderr)
+    run(args.host, args.port)
+
+
 def cmd_demo(args):
     """Two demo scenarios: a normal question, and the same question with a tool failure the agent recovers from."""
     from .demo import run_demo
@@ -328,6 +335,10 @@ def main(argv=None):
         p.add_argument("--max-steps", type=int, default=None, help=f"лимит шагов (по умолчанию {config.MAX_STEPS})")
         p.add_argument("--fault", default=None, help="симулировать сбой: <инструмент>:<timeout|error>, "
                                                        "например read_file:timeout")
+    sp = sub.add_parser("serve", help="HTTP-сервис агента (сессии, сообщения, подтверждение действий)")
+    sp.add_argument("--host", default="127.0.0.1")
+    sp.add_argument("--port", type=int, default=8000)
+    sp.set_defaults(fn=cmd_serve)
     p = add("demo", cmd_demo, "демо: обычный сценарий и сценарий с ошибкой инструмента")
     p.add_argument("--offline", action="store_true", help="без API: воспроизвести записанный сценарий модели")
     p.add_argument("--fault", default="read_file:timeout")
