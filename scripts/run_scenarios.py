@@ -233,7 +233,11 @@ def main() -> int:
     for a in (["init", "-q"], ["add", "."], ["-c", "user.email=s@s", "-c", "user.name=s", "commit", "-qm", "fixture"]):
         subprocess.run(["git", "-C", str(repo), *a], check=True)
     svc = Service(workdir, args.live, free_port())
-    mode = "живая модель (repo_agent.toml)" if args.live else "офлайн-модель (scripted)"
+    if args.live:
+        from repo_agent import config  # reads repo_agent.toml + REPO_AGENT_* overrides, like the service
+        mode = f"живая модель {config.PROVIDER}/{config.MODEL}"
+    else:
+        mode = "офлайн-модель (scripted)"
     print(f"Сценарии: {len(scenarios)} · режим: {mode} · сервис: {svc.base}")
     results = []
     try:
