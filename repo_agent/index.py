@@ -123,6 +123,7 @@ class RepoIndex:
                 issues_note = str(e)
         meta = {
             "slug": slug, "spec": spec, "root": str(root), "head": repo_mod.head_sha(root),
+            "fingerprint": repo_mod.fingerprint(root) if repo_mod.is_local_spec(spec) else None,
             "web_url": repo_mod.remote_web_url(root), "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "n_files": len(files), "n_chunks": len(chunks), "n_symbols": len(symbols),
             "n_commits": len(commits), "n_issues": len(issues_mod.load_issues(slug)),
@@ -183,6 +184,10 @@ class RepoIndex:
             except FileNotFoundError:
                 pass
             else:
+                if repo_mod.is_local_spec(spec):  # local repo: same folder name elsewhere, or files changed
+                    root = Path(spec).expanduser().resolve()
+                    if idx.meta.get("root") != str(root) or idx.meta.get("fingerprint") != repo_mod.fingerprint(root):
+                        return cls.build(spec, **kw)
                 if kw.get("with_issues", True) and not idx.issues and idx.meta.get("web_url"):
                     idx.refresh_issues()  # an earlier network blip must not leave the index without issues
                 idx.ensure_vectors(kw.get("progress"))

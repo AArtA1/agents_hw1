@@ -88,10 +88,30 @@ def head_sha(repo: Path) -> str:
     return git(repo, "rev-parse", "HEAD", check=False).strip() or "HEAD"
 
 
+def is_local_spec(spec: str) -> bool:
+    return Path(spec).expanduser().exists()
+
+
+def fingerprint(repo: Path) -> str:
+    """Changes whenever HEAD moves or any file is added/edited/removed in the working tree."""
+    import hashlib
+    h = hashlib.sha1(head_sha(repo).encode())
+    status = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", check=False)
+    for entry in sorted(e for e in status.split("\0") if e):
+        h.update(entry.encode())
+        p = repo / entry[3:]
+        if p.is_file():
+            st = p.stat()
+            h.update(f"{st.st_size}:{st.st_mtime_ns}".encode())
+    return h.hexdigest()
+
+
 def list_files(repo: Path) -> list[str]:
     """Repository-relative paths of text files worth indexing."""
     # -z: raw (unquoted) names, so non-ASCII paths survive
-    tracked = [p for p in git(repo, "ls-files", "-z", check=False).split("\0") if p]
+    # --others --exclude-standard: also new files not yet committed (matters for local repositories)
+    tracked = [p for p in git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                              check=False).split("\0") if p]
     if not tracked:  # not a git repo: walk the tree
         tracked = [str(p.relative_to(repo)) for p in repo.rglob("*") if p.is_file()]
     out = []

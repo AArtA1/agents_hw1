@@ -17,10 +17,13 @@ REPO_AGENT_API_TOKEN and send `Authorization: Bearer <token>`.
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
+from pathlib import Path
 from collections import defaultdict
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Path as ApiPath
 from pydantic import BaseModel, Field
 
 from . import config
@@ -53,6 +56,9 @@ def auth(authorization: str | None = Header(default=None)) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- models
+ActionNo = ApiPath(ge=1, le=2_147_483_647, description="номер действия в этой сессии")
+
+
 class CreateSession(BaseModel):
     repo: str = Field(min_length=1, max_length=400, description="owner/name, URL GitHub или локальный путь")
     fault: str | None = Field(default=None, pattern=r"^[a-z_]+:(timeout|error)$",
@@ -108,7 +114,8 @@ def _state(sid: str) -> dict:
     row = _session_or_404(sid)
     acts = store().actions(sid)
     return {
-        "session_id": sid, "repo": row["repo"], "provider": row["provider"], "model": row["model"],
+        "session_id": sid, "repo": row["repo"], "provider": config.PROVIDER, "model": _model_name(),
+        "created_with": {"provider": row["provider"], "model": row["model"]},
         "created": row["created"], "updated": row["updated"],
         "messages": store().messages(sid),
         "actions": acts,
@@ -127,6 +134,13 @@ def health() -> dict:
 
 @app.post("/sessions", status_code=201, dependencies=[Depends(auth)])
 def create_session(body: CreateSession) -> dict:
+    local = Path(body.repo).expanduser()
+    if local.exists():
+        if not local.is_dir():
+            raise HTTPException(400, f"Не удалось открыть репозиторий: {body.repo} — не папка")
+        if subprocess.run(["git", "-C", str(local), "rev-parse", "--is-inside-work-tree"],
+                          capture_output=True).returncode != 0:
+            raise HTTPException(400, f"Не удалось открыть репозиторий: {body.repo} — не git-репозиторий (git init)")
     try:
         idx = RepoIndex.load_or_build(body.repo)
     except (ValueError, RuntimeError) as e:
@@ -206,12 +220,12 @@ def _decide(sid: str, aid: int, approve: bool) -> dict:
 
 
 @app.post("/sessions/{sid}/actions/{aid}/confirm", dependencies=[Depends(auth)])
-def confirm_action(sid: str, aid: int) -> dict:
+def confirm_action(sid: str, aid: int = ActionNo) -> dict:
     return _decide(sid, aid, True)
 
 
 @app.post("/sessions/{sid}/actions/{aid}/reject", dependencies=[Depends(auth)])
-def reject_action(sid: str, aid: int) -> dict:
+def reject_action(sid: str, aid: int = ActionNo) -> dict:
     return _decide(sid, aid, False)
 
 

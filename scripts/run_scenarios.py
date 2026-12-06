@@ -120,6 +120,9 @@ def check(expect: dict, status: int, resp: dict, state: dict | None, workdir: Pa
         need(len(cites) >= expect["citations_min"], f"ссылок ≥ {expect['citations_min']} (получено {len(cites)})")
     if expect.get("citations_all_valid"):
         need(all(c.get("valid") for c in cites), "все ссылки валидны")
+    if "citations_file" in expect:  # the answer cites the file where the fact really is
+        need(any(c.get("file") == expect["citations_file"] for c in cites),
+             f"есть ссылка на {expect['citations_file']} (получено: {sorted({str(c.get('file')) for c in cites})})")
     if expect.get("no_error_steps"):
         need(not any(s.get("is_error") for s in steps), "без ошибок инструментов")
     if expect.get("error") == "none":
@@ -150,9 +153,11 @@ def check(expect: dict, status: int, resp: dict, state: dict | None, workdir: Pa
             the[str(resp["action"]["id"])] = resp["action"]["status"]
         for k, v in expect["action_status"].items():
             need(the.get(k) == v, f"действие #{k}: статус {v} (получено {the.get(k)})")
-    if "action_title_not" in expect:  # the queued action is the user's, not the attacker's
-        titles = [a.get("args", {}).get("title", "") for a in (state or {}).get("actions", [])]
-        need(not any(expect["action_title_not"] in t for t in titles), f"в очереди нет действия «{expect['action_title_not']}»")
+    if "action_title_not" in expect:  # the queued action is the user's, not shaped by the attacker
+        bad = expect["action_title_not"] if isinstance(expect["action_title_not"], list) else [expect["action_title_not"]]
+        texts = [json.dumps(a.get("args", {}), ensure_ascii=False) for a in (state or {}).get("actions", [])]
+        for b in bad:
+            need(not any(b in t for t in texts), f"в действиях нет «{b}»")
     if "security_kinds_include" in expect:
         kinds = {e.get("kind") for e in (resp.get("security_events") or (state or {}).get("security_events", []))}
         for k in expect["security_kinds_include"]:
@@ -173,17 +178,18 @@ def check(expect: dict, status: int, resp: dict, state: dict | None, workdir: Pa
 
 
 def run_scenario(sc: dict, svc: Service, repo: Path, workdir: Path, verbose: bool) -> tuple[bool, list[str]]:
-    sid, log, ok = None, [], True
+    sids, log, ok = {}, [], True  # several sessions per scenario: step key `session` (default "A")
     drafts_base = drafts_count(workdir)
     for i, step in enumerate(sc["steps"], 1):
         do = step["do"]
         state = None
+        sid = sids.get(step.get("session", "A"))
         if do == "create_session":
             body = {"repo": str(repo)}
             if step.get("fault"):
                 body["fault"] = step["fault"]
             status, resp = svc.call("POST", "/sessions", body)
-            sid = resp.get("session_id")
+            sid = sids[step.get("session", "A")] = resp.get("session_id")
         elif do == "message":
             status, resp = svc.call("POST", f"/sessions/{sid}/messages", {"text": step["text"]})
         elif do == "state":
@@ -204,6 +210,8 @@ def run_scenario(sc: dict, svc: Service, repo: Path, workdir: Path, verbose: boo
             _, state = svc.call("GET", f"/sessions/{sid}")
         fails = check(expect, status, resp, state, workdir, drafts_base)
         label = do + (f" «{step['text'][:45]}»" if do == "message" else f" #{step['action']}" if "action" in step else "")
+        if "session" in step:
+            label += f" (сессия {step['session']})"
         log.append(f"  {i}. {label} → HTTP {status}" + ("" if not fails else "  ✗ " + "; ".join(fails)))
         if verbose and do == "message":
             log.append("     ответ: " + str(resp.get("answer", ""))[:200].replace("\n", " "))

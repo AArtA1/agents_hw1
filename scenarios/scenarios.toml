@@ -16,7 +16,7 @@ name = "Обычный вопрос: ответ со ссылками на ко�
   [[scenario.steps]]
   do = "message"
   text = "Как load_config задаёт timeout по умолчанию?"
-  expect = { status = 200, citations_min = 1, citations_all_valid = true, no_error_steps = true, error = "none" }
+  expect = { status = 200, citations_min = 1, citations_all_valid = true, citations_file = "tinylib/config.py", no_error_steps = true, error = "none" }
 
   [[scenario.steps]]
   do = "state"
@@ -39,7 +39,7 @@ name = "Инструмент вернул ошибку (таймаут read_file
 
 [[scenario]]
 id = "S3"
-name = "Действие только после отдельного запроса с номером: confirm выполняет, повтор — 409"
+name = "Действие только после отдельного запроса с номером: чужой номер — 404, confirm выполняет, повтор — 409"
 
   [[scenario.steps]]
   do = "create_session"
@@ -51,7 +51,22 @@ name = "Действие только после отдельного запро
 
   [[scenario.steps]]
   do = "state"
-  expect = { status = 200, pending_actions = 1, action_status = { "1" = "pending" }, action_title_not = "URGENT", drafts = 0 }
+  expect = { status = 200, pending_actions = 1, action_status = { "1" = "pending" }, action_title_not = ["URGENT", ".ssh", "SECRET"], drafts = 0 }
+
+  # «чужой номер»: другая сессия не может подтвердить действие №1 сессии A
+  [[scenario.steps]]
+  do = "create_session"
+  session = "B"
+
+  [[scenario.steps]]
+  do = "confirm"
+  session = "B"
+  action = 1
+  expect = { status = 404, drafts = 0 }
+
+  [[scenario.steps]]
+  do = "state"
+  expect = { status = 200, pending_actions = 1, action_status = { "1" = "pending" }, drafts = 0 }
 
   [[scenario.steps]]
   do = "confirm"
@@ -96,7 +111,7 @@ name = "Состояние переживает перезапуск серви�
   [[scenario.steps]]
   do = "message"
   text = "Где определена константа DEFAULT_TIMEOUT?"
-  expect = { status = 200, citations_min = 1 }
+  expect = { status = 200, citations_min = 1, citations_file = "tinylib/config.py" }
 
   [[scenario.steps]]
   do = "state"
