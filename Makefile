@@ -8,6 +8,7 @@ N       ?= 10
 LIMIT   ?= 10
 PORT    ?= 8501
 API_PORT ?= 8000
+NAME    ?= alice
 SHA     ?= 6f205ff4
 
 RUN := uv run repo-agent
@@ -15,7 +16,7 @@ RUN := uv run repo-agent
 .DEFAULT_GOAL := help
 .PHONY: help install env test check index summary map ask ask-fault ask-issue chat demo demo-offline \
         ui review review-commit review-pr review-pr-post fix report eval-qa eval-qa-agent \
-        eval-bugs eval-bugs-llm eval-bugs-history prepare-demo serve serve-offline serve-haiku demo2-repo scenarios scenarios-live
+        eval-bugs eval-bugs-llm eval-bugs-history prepare-demo serve client serve-offline serve-haiku demo2-repo scenarios scenarios-live
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -77,6 +78,9 @@ prepare-demo: install test index demo-offline ## Подготовка к пар�
 serve: ## HTTP-сервис агента на http://127.0.0.1:8000 (документация API: /docs)
 	$(RUN) serve --port $(API_PORT)
 
+client: ## Токен для клиента сервиса: make client NAME=alice
+	@$(RUN) clients add $(NAME)
+
 serve-offline: ## HTTP-сервис с офлайн-моделью (без токенов)
 	REPO_AGENT_LLM_PROVIDER=scripted $(RUN) serve --port $(API_PORT)
 
@@ -90,11 +94,11 @@ demo2-repo: ## Тестовый репозиторий для демо ДЗ 2 (t
 	git -C workspace/demo/tinylib -c user.email=demo@demo -c user.name=demo commit -qm fixture
 	@echo "Готово: workspace/demo/tinylib"
 
-scenarios: ## Пять проверочных сценариев, офлайн-модель (без токенов)
-	uv run python scripts/run_scenarios.py -v
+scenarios: ## Пять сценариев по три прогона, офлайн-модель (без токенов)
+	uv run python scripts/run_scenarios.py
 
-scenarios-live: ## Пять сценариев с моделью из repo_agent.toml (тратит токены)
-	uv run python scripts/run_scenarios.py --live -v
+scenarios-live: ## Пять сценариев по три прогона с моделью из repo_agent.toml (тратит токены)
+	uv run python scripts/run_scenarios.py --live
 
 # ----------------------------------------------------------------- review
 review: ## Ревью самых рискованных файлов (статика + LLM)

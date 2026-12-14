@@ -26,7 +26,9 @@ if config.CONFIG_ERROR:
 # ------------------------------------------------------------------ caching
 @st.cache_resource(show_spinner=False)
 def get_index(slug: str) -> RepoIndex:
-    return RepoIndex.load(slug)
+    idx = RepoIndex.load(slug)
+    idx.ensure_vectors(build=False)  # the same hybrid search as in the CLI, not BM25 only
+    return idx
 
 
 @st.cache_data(show_spinner=False)

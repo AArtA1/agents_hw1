@@ -19,7 +19,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, repo TEXT NOT NULL, slug TEXT NOT NULL, provider TEXT, model TEXT, fault TEXT,
     created TEXT, updated TEXT, history TEXT NOT NULL DEFAULT '[]', turns TEXT NOT NULL DEFAULT '[]',
-    notes TEXT NOT NULL DEFAULT '[]');
+    notes TEXT NOT NULL DEFAULT '[]', client TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS messages (
     session_id TEXT NOT NULL, n INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,
     steps TEXT NOT NULL DEFAULT '[]', citations TEXT NOT NULL DEFAULT '[]', created TEXT,
@@ -27,11 +27,17 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS actions (
     session_id TEXT NOT NULL, id INTEGER NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, preview TEXT,
     status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created TEXT, decided TEXT, suspicious INTEGER DEFAULT 0,
+    decided_by TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (session_id, id));
 CREATE TABLE IF NOT EXISTS security_events (
     session_id TEXT NOT NULL, n INTEGER NOT NULL, time TEXT, kind TEXT, tool TEXT, detail TEXT, excerpt TEXT,
     PRIMARY KEY (session_id, n));
 """
+
+# columns added after the first release: an existing database gets them on startup.
+# Sessions from before clients existed keep client='' and are visible to nobody.
+MIGRATIONS = {"sessions": {"client": "TEXT NOT NULL DEFAULT ''"},
+              "actions": {"suspicious": "INTEGER DEFAULT 0", "decided_by": "TEXT NOT NULL DEFAULT ''"}}
 
 
 def _now() -> str:
@@ -75,6 +81,11 @@ class SessionStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        for table, columns in MIGRATIONS.items():
+            have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, decl in columns.items():
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
         self._lock = threading.Lock()
         # an action that was being executed when the process died: never re-run it automatically
         self._db.execute("UPDATE actions SET status='interrupted', result='Сервис перезапустился во время "
@@ -82,23 +93,27 @@ class SessionStore:
                          "WHERE status='running'", (_now(),))
 
     # ------------------------------------------------------------------ sessions
-    def create(self, repo: str, slug: str, provider: str, model: str, fault: str = "") -> str:
+    def create(self, repo: str, slug: str, provider: str, model: str, fault: str = "", *, client: str) -> str:
         sid = uuid.uuid4().hex
         with self._lock:
-            self._db.execute("INSERT INTO sessions (id, repo, slug, provider, model, fault, created, updated) "
-                             "VALUES (?,?,?,?,?,?,?,?)", (sid, repo, slug, provider, model, fault, _now(), _now()))
+            self._db.execute("INSERT INTO sessions (id, repo, slug, provider, model, fault, created, updated, client) "
+                             "VALUES (?,?,?,?,?,?,?,?,?)",
+                             (sid, repo, slug, provider, model, fault, _now(), _now(), client))
         return sid
 
-    def get(self, sid: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+    def get(self, sid: str, client: str) -> dict | None:
+        """The session if it exists AND belongs to the client; otherwise None (the two look the same)."""
+        row = self._db.execute("SELECT * FROM sessions WHERE id=? AND client=?", (sid, client)).fetchone()
         if row is None:
             return None
         d = dict(row)
         d["history"], d["turns"], d["notes"] = json.loads(d["history"]), json.loads(d["turns"]), json.loads(d["notes"])
         return d
 
-    def count(self) -> int:
-        return self._db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    def list(self, client: str) -> list[dict]:
+        rows = self._db.execute("SELECT id, repo, created, updated FROM sessions WHERE client=? "
+                                "ORDER BY created DESC, rowid DESC", (client,)).fetchall()
+        return [{"session_id": r["id"], "repo": r["repo"], "created": r["created"], "updated": r["updated"]} for r in rows]
 
     def save_turn(self, sid: str, history: list, turns: list, user_text: str, answer_text: str,
                   steps: list[dict], citations: list[dict], new_actions: list, new_events: list[dict]) -> None:
@@ -159,18 +174,19 @@ class SessionStore:
     def _action(r) -> dict:
         return {"id": r["id"], "tool": r["tool"], "args": json.loads(r["args"]), "preview": r["preview"],
                 "status": r["status"], "result": r["result"], "created": r["created"], "decided": r["decided"],
-                "suspicious": bool(r["suspicious"])}
+                "suspicious": bool(r["suspicious"]), "decided_by": r["decided_by"]}
 
     def events(self, sid: str) -> list[dict]:
         rows = self._db.execute("SELECT * FROM security_events WHERE session_id=? ORDER BY n", (sid,)).fetchall()
         return [{k: r[k] for k in ("n", "time", "kind", "tool", "detail", "excerpt")} for r in rows]
 
     # ------------------------------------------------------------------ action state machine
-    def claim(self, sid: str, aid: int, new_status: str) -> bool:
+    def claim(self, sid: str, aid: int, new_status: str, client: str = "") -> bool:
         """pending -> new_status, atomically. False if the action is not pending (already decided)."""
         with self._lock:
-            cur = self._db.execute("UPDATE actions SET status=?, decided=? WHERE session_id=? AND id=? AND status='pending'",
-                                   (new_status, _now(), sid, aid))
+            cur = self._db.execute("UPDATE actions SET status=?, decided=?, decided_by=? "
+                                   "WHERE session_id=? AND id=? AND status='pending'",
+                                   (new_status, _now(), client, sid, aid))
             return cur.rowcount == 1
 
     def finish(self, sid: str, aid: int, status: str, result: str) -> None:

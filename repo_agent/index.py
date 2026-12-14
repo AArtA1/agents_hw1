@@ -134,14 +134,15 @@ class RepoIndex:
         idx.ensure_vectors(progress)
         return idx
 
-    def ensure_vectors(self, progress=None) -> bool:
-        """Load or compute chunk embeddings (hybrid search). Failure -> BM25 only, never an error."""
+    def ensure_vectors(self, progress=None, build: bool = True) -> bool:
+        """Load or compute chunk embeddings (hybrid search). Failure -> BM25 only, never an error.
+        build=False: only use embeddings saved earlier (no minutes-long computation)."""
         if config.SEARCH_MODE != "hybrid" or self.vectors is not None:
             return self.vectors is not None
         from . import vectors as vec_mod
         try:
             self.vectors = vec_mod.load(self.index_dir(self.slug), len(self.chunks))
-            if self.vectors is None and self.chunks:
+            if self.vectors is None and self.chunks and build:
                 self.vectors = vec_mod.build(self.chunks, self.index_dir(self.slug), progress=progress)
         except Exception as e:  # model download / onnx problems: fall back to BM25
             self.meta["vectors_error"] = f"{type(e).__name__}: {e}"

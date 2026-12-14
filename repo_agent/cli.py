@@ -131,9 +131,38 @@ def cmd_chat(args):
 
 def cmd_serve(args):
     """HTTP service (ДЗ 2): sessions, messages, action confirmation, durable state."""
+    from .clients import ClientStore
     from .service import run
+    clients = ClientStore(config.WORKSPACE / "sessions.db")
+    if not clients.list():  # first start: one command must be enough to begin
+        print(f"Создан клиент «default». Его токен (показывается один раз):\n\n    {clients.add('default')}\n",
+              file=sys.stderr)
+    print("Каждый запрос — с заголовком Authorization: Bearer <токен>. Токен для ещё одного клиента: "
+          "make client NAME=alice", file=sys.stderr)
     print(f"repo-agent API: http://{args.host}:{args.port}  (документация: /docs)", file=sys.stderr)
     run(args.host, args.port)
+
+
+def cmd_clients(args):
+    """API clients. The token goes to stdout (TOKEN=$(repo-agent clients add alice)), the rest to stderr."""
+    from .clients import ClientError, ClientStore
+    clients = ClientStore(config.WORKSPACE / "sessions.db")
+    if args.action == "list":
+        for c in clients.list():
+            print(f"{c['name']:<20} создан {c['created']}" + (f"  отозван {c['revoked']}" if c["revoked"] else ""))
+        return
+    if not args.name:
+        sys.exit(f"Укажите имя: repo-agent clients {args.action} <имя>")
+    try:
+        if args.action == "revoke":
+            clients.revoke(args.name)
+            print(f"Токен клиента {args.name} отозван.", file=sys.stderr)
+            return
+        token = clients.add(args.name) if args.action == "add" else clients.rotate(args.name)
+    except ClientError as e:
+        sys.exit(str(e))
+    print(f"Токен клиента {args.name} (показывается один раз):", file=sys.stderr)
+    print(token)
 
 
 def cmd_demo(args):
@@ -339,6 +368,10 @@ def main(argv=None):
     sp.add_argument("--host", default="127.0.0.1")
     sp.add_argument("--port", type=int, default=8000)
     sp.set_defaults(fn=cmd_serve)
+    sp = sub.add_parser("clients", help="клиенты HTTP-сервиса и их токены")
+    sp.add_argument("action", choices=["add", "rotate", "revoke", "list"])
+    sp.add_argument("name", nargs="?")
+    sp.set_defaults(fn=cmd_clients)
     p = add("demo", cmd_demo, "демо: обычный сценарий и сценарий с ошибкой инструмента")
     p.add_argument("--offline", action="store_true", help="без API: воспроизвести записанный сценарий модели")
     p.add_argument("--fault", default="read_file:timeout")

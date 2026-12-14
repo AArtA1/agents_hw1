@@ -82,14 +82,15 @@ def test_secret_in_requested_action_is_blocked(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ durable state
 def test_history_roundtrip_and_atomic_claim(tmp_path):
     st = SessionStore(tmp_path / "s.db")
-    sid = st.create("repo", "slug", "scripted", "m")
+    sid = st.create("repo", "slug", "scripted", "m", client="alice")
     hist = [{"role": "user", "content": "q"},
             {"role": "assistant", "content": [SimpleNamespace(type="text", text="a"),
                                               SimpleNamespace(type="tool_use", id="t1", name="grep", input={"pattern": "x"})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}]}]
     st.save_turn(sid, hist, [("q", "a")], "q", "a", [], [], [PendingAction(1, "create_issue", {"title": "t"}, "p")], [])
     st2 = SessionStore(tmp_path / "s.db")                                  # "restart"
-    row = st2.get(sid)
+    assert st2.get(sid, "bob") is None
+    row = st2.get(sid, "alice")
     assert json.loads(history_to_json(hist)) == row["history"] and row["turns"] == [["q", "a"]]
     assert st2.actions(sid)[0]["status"] == "pending"
     wins = []
@@ -106,7 +107,7 @@ def test_five_scenarios_pass_offline():
     res = subprocess.run([sys.executable, str(ROOT / "scripts" / "run_scenarios.py")], cwd=ROOT,
                          capture_output=True, text=True, timeout=300)
     assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-2000:]
-    assert "Итого: 5/5" in res.stdout
+    assert "Итого: 5/5" in res.stdout and "успешных прогонов 15/15" in res.stdout
 
 
 # ------------------------------------------------------------------ found by an independent review
@@ -135,7 +136,7 @@ def test_api_rejects_foreign_or_bad_action_numbers_and_bad_repos(tmp_path, monke
     monkeypatch.setattr(config, "PROVIDER", "scripted")
     monkeypatch.setattr(service, "_store", SessionStore(tmp_path / "s.db"))
     idx = _injected_repo(tmp_path, monkeypatch)
-    api = TestClient(service.app)
+    api = TestClient(service.app, headers={"Authorization": f"Bearer {service.clients().add('alice')}"})
     a = api.post("/sessions", json={"repo": str(idx.root)}).json()["session_id"]
     b = api.post("/sessions", json={"repo": str(idx.root)}).json()["session_id"]
     assert api.post(f"/sessions/{a}/messages", json={"text": "Как работает retry? оформи issue"}).status_code == 200
@@ -161,3 +162,112 @@ def test_local_repo_index_follows_changes_and_paths(tmp_path, monkeypatch):
     (other / "only_here.py").write_text("x = 1\n")
     subprocess.run(["git", "-C", str(other), "init", "-q"], check=True)
     assert RepoIndex.load_or_build(str(other), with_issues=False).files == ["only_here.py"]
+
+
+# ------------------------------------------------------------------ clients: who is calling, whose session
+def _api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from repo_agent import config, service
+    monkeypatch.setattr(config, "PROVIDER", "scripted")
+    monkeypatch.setattr(service, "_store", SessionStore(tmp_path / "s.db"))
+    monkeypatch.setattr(service, "_agents", {})
+    http = TestClient(service.app)
+    return service, http, lambda name: {"Authorization": f"Bearer {service.clients().add(name)}"}
+
+
+def test_every_route_needs_a_client_token(tmp_path, monkeypatch):
+    service, http, _ = _api(tmp_path, monkeypatch)
+    checked = 0
+    for path, methods in http.get("/openapi.json").json()["paths"].items():
+        if path == "/health":
+            continue
+        for method in methods:
+            url = path.replace("{sid}", "x").replace("{aid}", "1")
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Bearer "}):
+                assert http.request(method, url, headers=headers).status_code == 401, (method, path)
+            checked += 1
+    assert checked == 7
+    assert "sessions" not in http.get("/health").json()
+
+
+def test_session_is_invisible_to_other_clients(tmp_path, monkeypatch):
+    service, http, new_client = _api(tmp_path, monkeypatch)
+    idx = _injected_repo(tmp_path, monkeypatch)
+    alice, bob = new_client("alice"), new_client("bob")
+    sid = http.post("/sessions", json={"repo": str(idx.root)}, headers=alice).json()["session_id"]
+    http.post(f"/sessions/{sid}/messages", json={"text": "Как работает retry? оформи issue"}, headers=alice)
+    for method, tail, body in [("GET", "", None), ("GET", "/actions", None), ("POST", "/messages", {"text": "привет"}),
+                               ("POST", "/actions/1/confirm", None), ("POST", "/actions/1/reject", None)]:
+        foreign = http.request(method, f"/sessions/{sid}{tail}", json=body, headers=bob)
+        missing = http.request(method, f"/sessions/{'0' * 32}{tail}", json=body, headers=bob)
+        assert foreign.status_code == missing.status_code == 404
+        assert foreign.json()["detail"].replace(sid, "") == missing.json()["detail"].replace("0" * 32, "")
+    assert http.get("/sessions", headers=bob).json()["sessions"] == []
+    assert [s["session_id"] for s in http.get("/sessions", headers=alice).json()["sessions"]] == [sid]
+    state = http.get(f"/sessions/{sid}", headers=alice).json()
+    assert len(state["messages"]) == 2 and state["actions"][0]["status"] == "pending"
+    done = http.post(f"/sessions/{sid}/actions/1/confirm", headers=alice).json()["action"]
+    assert done["status"] == "approved" and done["decided_by"] == "alice"
+
+
+def test_tokens_are_hashed_rotated_and_revoked(tmp_path):
+    import pytest
+
+    from repo_agent.clients import ClientError, ClientStore
+    c = ClientStore(tmp_path / "s.db")
+    t1 = c.add("alice")
+    assert c.authenticate(t1) == "alice" and c.authenticate("") is None
+    assert all(t1.encode() not in p.read_bytes() for p in tmp_path.iterdir())     # only the hash is on disk
+    for bad in ("alice", "", "Иван", "a b"):
+        with pytest.raises(ClientError):
+            c.add(bad)
+    t2 = c.rotate("alice")
+    assert c.authenticate(t1) is None and c.authenticate(t2) == "alice"
+    ClientStore(tmp_path / "s.db").revoke("alice")                                # another process
+    assert c.authenticate(t2) is None
+
+
+def test_same_folder_name_does_not_leak_another_clients_code(tmp_path, monkeypatch):
+    service, http, new_client = _api(tmp_path, monkeypatch)
+    idx = _injected_repo(tmp_path, monkeypatch)
+    alice, bob = new_client("alice"), new_client("bob")
+    sid = http.post("/sessions", json={"repo": str(idx.root)}, headers=alice).json()["session_id"]
+    other = tmp_path / "elsewhere" / "r"
+    other.mkdir(parents=True)
+    (other / "bobs.py").write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(other), "init", "-q"], check=True)
+    assert http.post("/sessions", json={"repo": str(other)}, headers=bob).status_code == 201
+    service._agents.clear()                                                       # "restart"
+    assert "bobs.py" not in service._agent(service.store().get(sid, "alice")).idx.files
+
+
+def test_database_from_before_clients_is_upgraded(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "s.db")
+    db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, slug TEXT NOT NULL, provider TEXT, "
+               "model TEXT, fault TEXT, created TEXT, updated TEXT, history TEXT NOT NULL DEFAULT '[]', "
+               "turns TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '[]')")
+    db.execute("INSERT INTO sessions (id, repo, slug) VALUES ('old', 'r', 'r')")
+    db.commit()
+    st = SessionStore(tmp_path / "s.db")
+    assert st.get("old", "alice") is None and st.list("alice") == []              # nobody's, so visible to nobody
+    assert st.get(st.create("r", "r", "p", "m", client="alice"), "alice")
+
+
+def test_search_by_meaning_survives_restart(tmp_path, monkeypatch):
+    """The index of a GitHub repository used to come back without embeddings (search by words only)."""
+    import numpy as np
+
+    from repo_agent import config, vectors
+    from repo_agent.index import RepoIndex
+    service, _, _ = _api(tmp_path, monkeypatch)
+    idx = _injected_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SEARCH_MODE", "hybrid")
+    saved = np.ones((len(idx.chunks), 4), dtype="float32")
+    monkeypatch.setattr(vectors, "load", lambda d, n: saved)
+    row = {"id": "x", "repo": "owner/r", "slug": idx.slug}                        # not a local path
+    assert service._session_index(row).vectors is saved
+    monkeypatch.setattr(vectors, "load", lambda d, n: None)
+    monkeypatch.setattr(vectors, "build", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not build")))
+    assert RepoIndex.load(idx.slug).ensure_vectors(build=False) is False
